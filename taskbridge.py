@@ -1344,6 +1344,7 @@ class Finished:
   code: int  # the exit code; -1 when it was stopped before it exited
   stderr: str  # the last lines of stderr, 2,000 characters of each at most
   stopped: bool = False  # stopped before the deadline (stop_before_sec)
+    stop_reason: str = ""  # why it was stopped (deadline reserve / watchdog)
 
 
 async def lines(stream: asyncio.StreamReader, max_line: int = MAX_LINE):
@@ -1433,6 +1434,7 @@ async def run_process(
     on_line: Any = None,
     stop_before_sec: float = 60,
     log_prefix: str = "",
+    watchdog: Any = None,
 ) -> Finished:
   """Runs an agent subprocess until exit, cancellation, or `stop_before_sec`.
 
@@ -1449,6 +1451,7 @@ async def run_process(
     on_line: Optional async callback `on_line(line_bytes)` for stdout lines.
     stop_before_sec: Seconds to reserve before the session deadline.
     log_prefix: Prefix prepended to stderr lines sent to the task log.
+    watchdog: Optional callable polled while waiting; a truthy return value stops the process and is recorded as the stop reason.
 
   Returns:
     A `Finished` instance with the exit code, recent stderr lines, and whether
@@ -1494,20 +1497,36 @@ async def run_process(
   left = session.time_left()
   run_for = time_share(left, stop_before_sec)
   stopped = False
+  stop_reason = ""
+  deadline_at = None if run_for is None else time.monotonic() + run_for
   try:
-    await asyncio.wait_for(asyncio.shield(proc.wait()), run_for)
-  except asyncio.TimeoutError:
-    stopped = True
-    await session.log(
-        f"{log_prefix}stopped {max(left, 0) - run_for:.0f} s before the time"
-        " limit"
-    )
+    while True:
+      wait = 15.0
+      if deadline_at is not None:
+        wait = min(wait, max(deadline_at - time.monotonic(), 0.0))
+      try:
+        await asyncio.wait_for(asyncio.shield(proc.wait()), wait)
+        break
+      except asyncio.TimeoutError:
+        if deadline_at is not None and time.monotonic() >= deadline_at:
+          stopped = True
+          stop_reason = "deadline reserve reached"
+          await session.log(f"{log_prefix}stopped {max(left, 0) - run_for:.0f} s before the time limit")
+          break
+        if watchdog is not None:
+          reason = watchdog()
+          if reason:
+            stopped = True
+            stop_reason = str(reason)
+            await session.log(f"{log_prefix}watchdog stopped the agent: {stop_reason}"[:2000])
+            break
   finally:
     await asyncio.shield(_stop(proc))
     with contextlib.suppress(Exception):
       await asyncio.wait_for(pumps, 10)
   code = proc.returncode if proc.returncode is not None and not stopped else -1
-  return Finished(code, "\n".join(err), stopped)
+  return Finished(code, "
+".join(err), stopped, stop_reason)
 
 
 async def _stop(proc: Any) -> None:
