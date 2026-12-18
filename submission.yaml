@@ -19,3 +19,7 @@ install: >-
   && uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  GATE_MAX_ROUNDS: "2"      # 提出前ゲートの修正ラウンド上限（0 で無効）
+  MAX_PI_RUNS: "4"          # Pi セッション総数の上限
+  WATCHDOG_STALL_SEC: "900" # 無イベントをストールとみなす秒数
