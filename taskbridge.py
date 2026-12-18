@@ -1525,8 +1525,7 @@ async def run_process(
     with contextlib.suppress(Exception):
       await asyncio.wait_for(pumps, 10)
   code = proc.returncode if proc.returncode is not None and not stopped else -1
-  return Finished(code, "
-".join(err), stopped, stop_reason)
+  return Finished(code, chr(10).join(err), stopped, stop_reason)
 
 
 async def _stop(proc: Any) -> None:
