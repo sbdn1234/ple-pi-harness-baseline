@@ -151,7 +151,17 @@ export default function registerTaskTools(pi: ExtensionAPI) {
 		return Buffer.from(r.content_b64 ?? "", "base64");
 	};
 	const writeOp = async (p: string, content: string) => {
-		await relay("write_file", { path: p, content_b64: Buffer.from(content).toString("base64") });
+		// 一時ファイルへ書いて rename する: セッションが途中で止まっても
+		// 既存の成果物が切り捨てられた状態で残らない。失敗時は直接書く。
+		const data = Buffer.from(content).toString("base64");
+		const tmp = `${p}.tmp-${Math.random().toString(36).slice(2, 10)}`;
+		try {
+			await relay("write_file", { path: tmp, content_b64: data });
+			const r = await relay("exec", { command: `mv -f -- ${quote(tmp)} ${quote(p)}`, timeout_sec: 60 });
+			if (r.exit_code !== 0) throw new Error(r.output ?? "rename failed");
+		} catch {
+			await relay("write_file", { path: p, content_b64: data });
+		}
 	};
 	// No separate access check: readOp and writeOp report a missing or unwritable file, one round trip fewer.
 	const access = async () => {};
