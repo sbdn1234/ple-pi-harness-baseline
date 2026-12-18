@@ -1344,7 +1344,7 @@ class Finished:
   code: int  # the exit code; -1 when it was stopped before it exited
   stderr: str  # the last lines of stderr, 2,000 characters of each at most
   stopped: bool = False  # stopped before the deadline (stop_before_sec)
-    stop_reason: str = ""  # why it was stopped (deadline reserve / watchdog)
+  stop_reason: str = ""  # why it was stopped (deadline reserve / watchdog)
 
 
 async def lines(stream: asyncio.StreamReader, max_line: int = MAX_LINE):
