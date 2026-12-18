@@ -270,3 +270,88 @@ def feedback_prompt(result: GateResult, round_no: int, max_rounds: int) -> str:
         "rounds are exhausted rather than discarding your work.",
     ]
     return "\n".join(lines)
+
+
+# --- タスクコンテナ側の成果物を検査するための入口 -------------------------
+# 成果物はハーネス側ではなくタスクコンテナにあるため、呼び出し側が
+# session.exec(SNAPSHOT_COMMAND) で一覧を取り、変更されたテキスト
+# ファイルの中身を session.read_file で取得してここへ渡す。
+SNAPSHOT_COMMAND = (
+    "find . \\( -name .git -o -name node_modules -o -name __pycache__ "
+    "-o -name .venv -o -name venv \\) -prune -o -type f "
+    "-printf '%s\\t%T@\\t%p\\n' 2>/dev/null | head -n 4000"
+)
+
+
+def parse_snapshot_output(text: str) -> dict[str, tuple[int, str]]:
+    """SNAPSHOT_COMMAND の出力（サイズ<TAB>mtime<TAB>パス）を辞書化する。"""
+    result: dict[str, tuple[int, str]] = {}
+    for line in (text or "").splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            size = int(parts[0])
+        except ValueError:
+            continue
+        rel = parts[2][2:] if parts[2].startswith("./") else parts[2]
+        if rel:
+            result[rel] = (size, parts[1])
+    return result
+
+
+def changed_from(before: dict, after: dict) -> list[str]:
+    return sorted(
+        rel for rel, meta in after.items()
+        if before.get(rel) != meta and not _is_transient(rel)
+    )
+
+
+def check_deliverables(
+    before: dict,
+    after: dict,
+    contents: dict[str, bytes | None],
+    prompt: str = "",
+) -> GateResult:
+    """スナップショット差分と取得済み中身から成果物を検査する。
+
+    contents に無い／None のテキストファイルは「検査できなかった」
+    警告に留め、不合格にはしない（fail-open）。
+    """
+    changed = changed_from(before, after)
+    problems: list[str] = []
+    warnings: list[str] = []
+    if not changed:
+        problems.append(
+            "No file in the working directory was created or modified. "
+            "Write the deliverable file(s) the task asks for before finishing."
+        )
+    for rel in changed[:200]:
+        size = after[rel][0]
+        if size == 0:
+            if Path(rel).name != ".gitkeep":
+                problems.append(f"{rel} is empty (0 bytes).")
+            continue
+        if Path(rel).suffix.lower() in TEXT_EXTS:
+            data = contents.get(rel)
+            if data is None:
+                warnings.append(f"{rel} could not be fetched for gate inspection.")
+                continue
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                problems.append(f"{rel} is not readable UTF-8 text: {exc}")
+                continue
+            _check_text(rel, text, problems)
+    existing_basenames = {Path(rel).name for rel in after}
+    for expected in expected_files(prompt):
+        if expected in after or Path(expected).name in existing_basenames:
+            continue
+        problems.append(
+            f"The task asks for '{expected}', but no such file exists "
+            "in the working directory."
+        )
+    problems = list(dict.fromkeys(problems))[:MAX_PROBLEMS]
+    return GateResult(
+        ok=not problems, problems=problems, warnings=warnings, changed=changed
+    )
